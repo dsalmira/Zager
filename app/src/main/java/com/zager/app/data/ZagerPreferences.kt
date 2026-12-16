@@ -11,7 +11,7 @@ data class AppSettings(
     val darkMode: Boolean = true,
     val accentPreset: AccentPreset = AccentPreset.CYAN,
     val notificationsEnabled: Boolean = true,
-    val serverUrl: String = "[https://zager-server.24hpage.workers.dev](https://zager-server.24hpage.workers.dev)"
+    val serverUrl: String = "https://zager-server.24hpage.workers.dev"
 )
 
 class ZagerPreferences(context: Context) {
@@ -25,7 +25,7 @@ class ZagerPreferences(context: Context) {
             darkMode = prefs.getBoolean(KEY_DARK_MODE, true),
             accentPreset = AccentPreset.fromKey(prefs.getString(KEY_ACCENT, AccentPreset.CYAN.key)),
             notificationsEnabled = prefs.getBoolean(KEY_NOTIFICATIONS, true),
-            serverUrl = prefs.getString(KEY_SERVER_URL, "[https://zager-server.24hpage.workers.dev](https://zager-server.24hpage.workers.dev)") ?: "[https://zager-server.24hpage.workers.dev](https://zager-server.24hpage.workers.dev)"
+            serverUrl = prefs.getString(KEY_SERVER_URL, "https://zager-server.24hpage.workers.dev") ?: "https://zager-server.24hpage.workers.dev"
         )
     }
 

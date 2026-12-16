@@ -11,7 +11,7 @@ data class AppSettings(
     val darkMode: Boolean = true,
     val accentPreset: AccentPreset = AccentPreset.CYAN,
     val notificationsEnabled: Boolean = true,
-    val serverUrl: String = "https://zager-server.24hpage.workers.dev"
+    val serverUrl: String = ZagerPreferences.DEFAULT_SERVER_URL
 )
 
 class ZagerPreferences(context: Context) {
@@ -25,7 +25,7 @@ class ZagerPreferences(context: Context) {
             darkMode = prefs.getBoolean(KEY_DARK_MODE, true),
             accentPreset = AccentPreset.fromKey(prefs.getString(KEY_ACCENT, AccentPreset.CYAN.key)),
             notificationsEnabled = prefs.getBoolean(KEY_NOTIFICATIONS, true),
-            serverUrl = prefs.getString(KEY_SERVER_URL, "https://zager-server.24hpage.workers.dev") ?: "https://zager-server.24hpage.workers.dev"
+            serverUrl = DEFAULT_SERVER_URL
         )
     }
 
@@ -44,20 +44,29 @@ class ZagerPreferences(context: Context) {
         _settings.value = _settings.value.copy(notificationsEnabled = enabled)
     }
 
-    fun setServerUrl(url: String) {
-        val cleaned = url.trim().trimEnd('/')
-        prefs.edit().putString(KEY_SERVER_URL, cleaned).apply()
-        _settings.value = _settings.value.copy(serverUrl = cleaned)
-    }
-
     fun saveAuthToken(token: String) {
         prefs.edit().putString(KEY_AUTH_TOKEN, token).apply()
     }
 
     fun getAuthToken(): String? = prefs.getString(KEY_AUTH_TOKEN, null)
 
+    fun saveUserIdentity(userId: String, displayName: String) {
+        prefs.edit()
+            .putString(KEY_USER_ID, userId)
+            .putString(KEY_USER_NAME, displayName)
+            .apply()
+    }
+
+    fun getSavedUserId(): String? = prefs.getString(KEY_USER_ID, null)
+
+    fun getSavedUserName(): String = prefs.getString(KEY_USER_NAME, "Tôi") ?: "Tôi"
+
     fun clearAuthToken() {
-        prefs.edit().remove(KEY_AUTH_TOKEN).apply()
+        prefs.edit()
+            .remove(KEY_AUTH_TOKEN)
+            .remove(KEY_USER_ID)
+            .remove(KEY_USER_NAME)
+            .apply()
     }
 
     fun loadReminders(): List<ReminderItem> {
@@ -96,11 +105,13 @@ class ZagerPreferences(context: Context) {
     }
 
     companion object {
+        const val DEFAULT_SERVER_URL = "https://zager-server.24hpage.workers.dev"
         private const val KEY_DARK_MODE = "dark_mode"
         private const val KEY_ACCENT = "accent_key"
         private const val KEY_NOTIFICATIONS = "notifications_enabled"
-        private const val KEY_SERVER_URL = "server_url"
         private const val KEY_AUTH_TOKEN = "auth_token"
+        private const val KEY_USER_ID = "user_id"
+        private const val KEY_USER_NAME = "user_display_name"
         private const val KEY_REMINDERS = "reminders_json"
     }
 }

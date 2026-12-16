@@ -389,6 +389,13 @@ class ZagerApiClient {
         }
     }
 
+    @Synchronized
+    fun ensureWebSocketConnected(baseUrl: String, token: String) {
+        if (_wsConnected.value && webSocket != null) return
+        connectWebSocket(baseUrl, token)
+    }
+
+    @Synchronized
     fun connectWebSocket(baseUrl: String, token: String) {
         disconnectWebSocket()
         val normalized = normalizeBaseUrl(baseUrl)

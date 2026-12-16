@@ -3,6 +3,9 @@ package com.zager.app.ui.screens
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.pm.PackageManager
+import android.os.Handler
+import android.os.Looper
+import android.view.View
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
@@ -27,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CallEnd
+import androidx.compose.material.icons.rounded.Cameraswitch
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Videocam
@@ -67,15 +71,19 @@ fun CallScreen(
     isVideo: Boolean,
     isCaller: Boolean,
     callConnected: Boolean,
-    remoteSignals: SharedFlow<String>,
+    remoteSignals: SharedFlow<Pair<String, String>>,
     onSendSignal: (String) -> Unit,
     onEndCall: (durationSeconds: Int) -> Unit
 ) {
     val context = LocalContext.current
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
     var isMuted by remember { mutableStateOf(false) }
     var isCamEnabled by remember { mutableStateOf(isVideo) }
     var elapsedSeconds by remember { mutableIntStateOf(0) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var webPageReady by remember { mutableStateOf(false) }
+    var iceStateText by remember { mutableStateOf<String?>(null) }
+    val pendingSignals = remember(callId) { mutableListOf<String>() }
 
     var hasAudio by remember {
         mutableStateOf(
@@ -114,17 +122,42 @@ fun CallScreen(
         }
     }
 
-    LaunchedEffect(callConnected, webViewRef) {
-        if (callConnected && isCaller) {
-            delay(400L)
-            webViewRef?.evaluateJavascript("window.startWebRtcOffer && window.startWebRtcOffer();", null)
+    // Flush queued signals and kick off offer once WebView JS is ready
+    LaunchedEffect(webPageReady, callConnected, webViewRef) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        if (!webPageReady) return@LaunchedEffect
+
+        if (pendingSignals.isNotEmpty()) {
+            val copy = pendingSignals.toList()
+            pendingSignals.clear()
+            copy.forEach { sig ->
+                val escaped = JSONObject.quote(sig)
+                wv.evaluateJavascript("window.onRemoteSignal && window.onRemoteSignal($escaped);", null)
+            }
+        }
+
+        if (callConnected) {
+            if (isCaller) {
+                wv.evaluateJavascript("window.startWebRtcOffer && window.startWebRtcOffer();", null)
+            } else {
+                wv.evaluateJavascript("window.notifyPeerReady && window.notifyPeerReady();", null)
+            }
         }
     }
 
-    LaunchedEffect(webViewRef) {
-        remoteSignals.collect { signalJson ->
-            val escaped = JSONObject.quote(signalJson)
-            webViewRef?.evaluateJavascript("window.onRemoteSignal && window.onRemoteSignal($escaped);", null)
+    // Collect incoming WebRTC signals for this callId without ever dropping early offers
+    LaunchedEffect(callId, remoteSignals) {
+        remoteSignals.collect { (sigCallId, signalJson) ->
+            if (sigCallId != callId) return@collect
+            val wv = webViewRef
+            if (wv != null && webPageReady) {
+                val escaped = JSONObject.quote(signalJson)
+                mainHandler.post {
+                    wv.evaluateJavascript("window.onRemoteSignal && window.onRemoteSignal($escaped);", null)
+                }
+            } else {
+                pendingSignals.add(signalJson)
+            }
         }
     }
 
@@ -151,27 +184,42 @@ fun CallScreen(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
                     WebView(ctx).apply {
+                        setLayerType(View.LAYER_TYPE_HARDWARE, null)
                         settings.javaScriptEnabled = true
                         settings.mediaPlaybackRequiresUserGesture = false
                         settings.domStorageEnabled = true
+                        settings.allowContentAccess = true
+                        settings.allowFileAccess = true
                         setBackgroundColor(android.graphics.Color.parseColor("#07090C"))
                         webChromeClient = object : WebChromeClient() {
                             override fun onPermissionRequest(request: PermissionRequest) {
-                                request.grant(request.resources)
+                                mainHandler.post {
+                                    runCatching { request.grant(request.resources) }
+                                }
                             }
                         }
                         addJavascriptInterface(
                             object {
                                 @JavascriptInterface
                                 fun sendSignal(json: String) {
-                                    onSendSignal(json)
+                                    mainHandler.post { onSendSignal(json) }
+                                }
+
+                                @JavascriptInterface
+                                fun onPageReady() {
+                                    mainHandler.post { webPageReady = true }
+                                }
+
+                                @JavascriptInterface
+                                fun onStateChange(stateText: String) {
+                                    mainHandler.post { iceStateText = stateText }
                                 }
                             },
                             "ZagerBridge"
                         )
                         loadDataWithBaseURL(
-                            "https://zager.local/",
-                            buildWebRtcHtml(isVideo),
+                            "https://zager-server.24hpage.workers.dev/",
+                            buildWebRtcHtml(isVideo, isCaller),
                             "text/html",
                             "UTF-8",
                             null
@@ -194,6 +242,7 @@ fun CallScreen(
             Text(
                 text = when {
                     !callConnected && isCaller -> "Đang đổ chuông..."
+                    iceStateText != null && callConnected -> "${iceStateText} • $durationText"
                     !callConnected -> "Đang kết nối WebRTC..."
                     else -> "Đang gọi • $durationText"
                 },
@@ -252,6 +301,16 @@ fun CallScreen(
                         webViewRef?.evaluateJavascript("window.setVideoEnabled && window.setVideoEnabled($isCamEnabled);", null)
                     }
                 )
+                if (isVideo) {
+                    CallButton(
+                        icon = Icons.Rounded.Cameraswitch,
+                        label = "Đổi cam",
+                        active = true,
+                        onClick = {
+                            webViewRef?.evaluateJavascript("window.switchCamera && window.switchCamera();", null)
+                        }
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(24.dp))
@@ -286,18 +345,18 @@ private fun CallButton(icon: ImageVector, label: String, active: Boolean, onClic
     }
 }
 
-private fun buildWebRtcHtml(isVideo: Boolean): String = """
+private fun buildWebRtcHtml(isVideo: Boolean, isCaller: Boolean): String = """
 <!DOCTYPE html>
 <html>
 <head>
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <style>
   html, body { margin:0; padding:0; width:100%; height:100%; background:#07090C; overflow:hidden; }
-  #remoteVideo { width:100%; height:100%; object-fit:cover; background:#07090C; }
+  #remoteVideo { position:fixed; inset:0; width:100%; height:100%; object-fit:cover; background:#07090C; }
   #localVideo {
-    position:fixed; right:16px; top:110px; width:112px; height:156px;
+    position:fixed; right:16px; top:112px; width:112px; height:156px;
     border-radius:14px; object-fit:cover; background:#14181F;
-    border:1.5px solid rgba(255,255,255,0.25); z-index:10;
+    border:1.5px solid rgba(255,255,255,0.28); z-index:10; transform:scaleX(-1);
   }
 </style>
 </head>
@@ -306,78 +365,225 @@ private fun buildWebRtcHtml(isVideo: Boolean): String = """
   <video id="localVideo" autoplay playsinline muted></video>
 <script>
   const wantsVideo = $isVideo;
+  const amCaller = $isCaller;
+  const ICE_CONFIG = {
+    iceServers: [
+      { urls: 'stun:stun.cloudflare.com:3478' },
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+      {
+        urls: [
+          'turn:openrelay.metered.ca:80',
+          'turn:openrelay.metered.ca:443',
+          'turn:openrelay.metered.ca:443?transport=tcp'
+        ],
+        username: 'openrelayproject',
+        credential: 'openrelayproject'
+      }
+    ],
+    iceCandidatePoolSize: 6
+  };
+
   let localStream = null;
+  let remoteStream = new MediaStream();
   let pc = null;
+  let facingMode = 'user';
+  let hasReceivedAnswer = false;
+  let offerSent = false;
+  let retryTimer = null;
   const pendingIce = [];
+
+  const remoteVideo = document.getElementById('remoteVideo');
+  const localVideo = document.getElementById('localVideo');
+  remoteVideo.srcObject = remoteStream;
+
+  function reportState(txt) {
+    if (window.ZagerBridge && window.ZagerBridge.onStateChange) {
+      window.ZagerBridge.onStateChange(txt);
+    }
+  }
 
   async function initMedia() {
     if (localStream) return localStream;
-    localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: wantsVideo });
-    const lv = document.getElementById('localVideo');
-    lv.srcObject = localStream;
-    if (!wantsVideo) lv.style.display = 'none';
+    try {
+      localStream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        video: wantsVideo ? { facingMode: facingMode, width: { ideal: 720 }, height: { ideal: 1280 } } : false
+      });
+    } catch (e) {
+      localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: wantsVideo });
+    }
+    localVideo.srcObject = localStream;
+    localVideo.play().catch(() => {});
+    if (!wantsVideo) localVideo.style.display = 'none';
     return localStream;
   }
 
   async function ensurePc() {
     if (pc) return pc;
     await initMedia();
-    pc = new RTCPeerConnection({
-      iceServers: [
-        { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' }
-      ]
-    });
+    pc = new RTCPeerConnection(ICE_CONFIG);
     localStream.getTracks().forEach(t => pc.addTrack(t, localStream));
-    pc.ontrack = (ev) => { document.getElementById('remoteVideo').srcObject = ev.streams[0]; };
+
+    pc.ontrack = (ev) => {
+      if (ev.streams && ev.streams[0]) {
+        ev.streams[0].getTracks().forEach(t => {
+          if (!remoteStream.getTracks().some(x => x.id === t.id)) remoteStream.addTrack(t);
+        });
+      } else if (ev.track) {
+        if (!remoteStream.getTracks().some(x => x.id === ev.track.id)) remoteStream.addTrack(ev.track);
+      }
+      remoteVideo.srcObject = remoteStream;
+      remoteVideo.play().catch(() => {});
+      reportState('Đã kết nối HD');
+    };
+
     pc.onicecandidate = (ev) => {
       if (ev.candidate && window.ZagerBridge) {
         window.ZagerBridge.sendSignal(JSON.stringify({ type: 'ice', candidate: ev.candidate }));
       }
     };
+
+    pc.oniceconnectionstatechange = () => {
+      const s = pc.iceConnectionState;
+      if (s === 'connected' || s === 'completed') {
+        reportState('Đã kết nối HD');
+        remoteVideo.play().catch(() => {});
+      } else if (s === 'checking') {
+        reportState('Đang thiết lập kết nối...');
+      } else if (s === 'disconnected' || s === 'failed') {
+        reportState('Đang kết nối lại...');
+        if (amCaller && pc.restartIce) {
+          try { pc.restartIce(); } catch {}
+        }
+      }
+    };
+
     return pc;
   }
 
-  window.startWebRtcOffer = async function() {
+  window.notifyPeerReady = async function() {
+    await ensurePc();
+    if (window.ZagerBridge) {
+      window.ZagerBridge.sendSignal(JSON.stringify({ type: 'ready' }));
+    }
+  };
+
+  window.startWebRtcOffer = async function(force) {
+    if (!amCaller) return;
+    if (hasReceivedAnswer && !force) return;
     const conn = await ensurePc();
-    const offer = await conn.createOffer();
+    if (offerSent && !force && conn.signalingState === 'have-local-offer') {
+      if (conn.localDescription && window.ZagerBridge) {
+        window.ZagerBridge.sendSignal(JSON.stringify({ type: 'offer', sdp: conn.localDescription }));
+      }
+      return;
+    }
+    offerSent = true;
+    reportState('Đang kết nối hình ảnh...');
+    const offer = await conn.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: wantsVideo });
     await conn.setLocalDescription(offer);
     if (window.ZagerBridge) {
       window.ZagerBridge.sendSignal(JSON.stringify({ type: 'offer', sdp: offer }));
     }
+    if (retryTimer) clearTimeout(retryTimer);
+    retryTimer = setTimeout(() => {
+      if (!hasReceivedAnswer && pc && pc.localDescription && window.ZagerBridge) {
+        window.ZagerBridge.sendSignal(JSON.stringify({ type: 'offer', sdp: pc.localDescription }));
+      }
+    }, 2200);
   };
 
   window.onRemoteSignal = async function(raw) {
-    const msg = JSON.parse(raw);
-    const conn = await ensurePc();
-    if (msg.type === 'offer') {
-      await conn.setRemoteDescription(new RTCSessionDescription(msg.sdp));
-      const ans = await conn.createAnswer();
-      await conn.setLocalDescription(ans);
-      if (window.ZagerBridge) {
-        window.ZagerBridge.sendSignal(JSON.stringify({ type: 'answer', sdp: ans }));
+    try {
+      const msg = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (msg.type === 'ready') {
+        if (amCaller && !hasReceivedAnswer) {
+          await window.startWebRtcOffer(true);
+        }
+        return;
       }
-      while (pendingIce.length) await conn.addIceCandidate(new RTCIceCandidate(pendingIce.shift()));
-    } else if (msg.type === 'answer') {
-      await conn.setRemoteDescription(new RTCSessionDescription(msg.sdp));
-      while (pendingIce.length) await conn.addIceCandidate(new RTCIceCandidate(pendingIce.shift()));
-    } else if (msg.type === 'ice' && msg.candidate) {
-      if (conn.remoteDescription) await conn.addIceCandidate(new RTCIceCandidate(msg.candidate));
-      else pendingIce.push(msg.candidate);
+      const conn = await ensurePc();
+      if (msg.type === 'offer') {
+        if (conn.signalingState !== 'stable') {
+          await conn.setLocalDescription({ type: 'rollback' }).catch(() => {});
+        }
+        await conn.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+        const ans = await conn.createAnswer();
+        await conn.setLocalDescription(ans);
+        if (window.ZagerBridge) {
+          window.ZagerBridge.sendSignal(JSON.stringify({ type: 'answer', sdp: ans }));
+        }
+        while (pendingIce.length) {
+          await conn.addIceCandidate(new RTCIceCandidate(pendingIce.shift())).catch(() => {});
+        }
+      } else if (msg.type === 'answer') {
+        hasReceivedAnswer = true;
+        if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+        if (conn.signalingState === 'have-local-offer') {
+          await conn.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+          while (pendingIce.length) {
+            await conn.addIceCandidate(new RTCIceCandidate(pendingIce.shift())).catch(() => {});
+          }
+        }
+      } else if (msg.type === 'ice' && msg.candidate) {
+        if (conn.remoteDescription) {
+          await conn.addIceCandidate(new RTCIceCandidate(msg.candidate)).catch(() => {});
+        } else {
+          pendingIce.push(msg.candidate);
+        }
+      }
+    } catch (e) {
+      console.error('Signal error', e);
     }
   };
 
   window.setAudioEnabled = function(enabled) {
     if (localStream) localStream.getAudioTracks().forEach(t => t.enabled = enabled);
   };
+
   window.setVideoEnabled = function(enabled) {
     if (localStream) localStream.getVideoTracks().forEach(t => t.enabled = enabled);
   };
+
+  window.switchCamera = async function() {
+    if (!wantsVideo || !localStream) return;
+    facingMode = facingMode === 'user' ? 'environment' : 'user';
+    localVideo.style.transform = facingMode === 'user' ? 'scaleX(-1)' : 'none';
+    try {
+      const newStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode }, audio: false });
+      const newTrack = newStream.getVideoTracks()[0];
+      const oldTrack = localStream.getVideoTracks()[0];
+      if (pc) {
+        const sender = pc.getSenders().find(s => s.track && s.track.kind === 'video');
+        if (sender && newTrack) await sender.replaceTrack(newTrack);
+      }
+      if (oldTrack) {
+        localStream.removeTrack(oldTrack);
+        oldTrack.stop();
+      }
+      if (newTrack) localStream.addTrack(newTrack);
+      localVideo.srcObject = localStream;
+    } catch (e) {}
+  };
+
   window.closeCall = function() {
+    if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
     if (pc) { pc.close(); pc = null; }
     if (localStream) { localStream.getTracks().forEach(t => t.stop()); localStream = null; }
   };
-  initMedia().catch(() => {});
+
+  initMedia()
+    .then(() => {
+      if (window.ZagerBridge && window.ZagerBridge.onPageReady) {
+        window.ZagerBridge.onPageReady();
+      }
+    })
+    .catch(() => {
+      if (window.ZagerBridge && window.ZagerBridge.onPageReady) {
+        window.ZagerBridge.onPageReady();
+      }
+    });
 </script>
 </body>
 </html>

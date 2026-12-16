@@ -1,7 +1,10 @@
 package com.zager.app.ui.screens
 
 import android.Manifest
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -102,7 +105,7 @@ fun SettingsScreen(
                     Column {
                         Text(currentUser.displayName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Text("@${currentUser.username}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                        Text("Cloudflare: ${settings.serverUrl}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(currentUser.bio.ifBlank { "Đang sử dụng Zager" }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -143,15 +146,15 @@ fun SettingsScreen(
 
             Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Text("Thông báo & Quyền thiết bị", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text("Thông báo mọi lúc & Bóng chat", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Spacer(modifier = Modifier.height(10.dp))
                     SettingSwitchRow(
-                        title = "Thông báo tin nhắn, cuộc gọi & nhắc nhở",
-                        subtitle = "Hiển thị thông báo trực tuyến",
+                        title = "Nhận thông báo & Bóng chat chạy nền",
+                        subtitle = "Giữ kết nối nền để hiện thông báo và bóng chat kể cả khi đã thoát ứng dụng",
                         checked = settings.notificationsEnabled,
                         onCheckedChange = onToggleNotifications
                     )
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
                     OutlinedButton(
                         onClick = {
                             val perms = buildList {
@@ -166,6 +169,49 @@ fun SettingsScreen(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Cấp quyền Camera, Micro & Thông báo") }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                    val i = Intent(Settings.ACTION_APP_NOTIFICATION_BUBBLE_SETTINGS).apply {
+                                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                    }
+                                    context.startActivity(i)
+                                } else {
+                                    val i = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                    }
+                                    context.startActivity(i)
+                                }
+                            }.onFailure {
+                                Toast.makeText(context, "Mở Cài đặt > Thông báo > Bong bóng để bật Bóng chat", Toast.LENGTH_LONG).show()
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Bật Bóng chat nổi (Android Bubbles)") }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                    data = Uri.parse("package:${context.packageName}")
+                                }
+                                context.startActivity(i)
+                            }.onFailure {
+                                runCatching {
+                                    context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Cho phép chạy nền không bị tắt pin") }
                 }
             }
 
@@ -177,7 +223,7 @@ fun SettingsScreen(
                 ),
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth().height(50.dp)
-            ) { Text("Đăng xuất / Đổi Server", fontWeight = FontWeight.SemiBold) }
+            ) { Text("Đăng xuất", fontWeight = FontWeight.SemiBold) }
         }
     }
 }

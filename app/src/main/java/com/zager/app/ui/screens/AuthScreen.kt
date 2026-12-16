@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,7 +21,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
@@ -31,7 +29,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -56,17 +53,13 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun AuthScreen(
-    serverUrl: String,
     selectedAccent: AccentPreset,
     onSelectAccent: (AccentPreset) -> Unit,
-    onUpdateServerUrl: (String) -> Unit,
-    onTestServer: suspend (String) -> Result<String>,
-    onRegister: suspend (serverUrl: String, username: String, displayName: String, password: String, bio: String, avatarColor: Long) -> String?,
-    onLogin: suspend (serverUrl: String, username: String, password: String) -> String?
+    onRegister: suspend (username: String, displayName: String, password: String, bio: String, avatarColor: Long) -> String?,
+    onLogin: suspend (username: String, password: String) -> String?
 ) {
     val scope = rememberCoroutineScope()
     var isRegisterMode by remember { mutableStateOf(true) }
-    var serverInput by remember(serverUrl) { mutableStateOf(serverUrl) }
     var displayName by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -74,7 +67,6 @@ fun AuthScreen(
     var passwordVisible by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
-    var serverStatus by remember { mutableStateOf<String?>(null) }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -94,15 +86,15 @@ fun AuthScreen(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .size(52.dp)
+                        .clip(RoundedCornerShape(16.dp))
                         .background(MaterialTheme.colorScheme.primary),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = "Z",
                         color = MaterialTheme.colorScheme.onPrimary,
-                        fontSize = 26.sp,
+                        fontSize = 28.sp,
                         fontWeight = FontWeight.Black
                     )
                 }
@@ -113,66 +105,14 @@ fun AuthScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Cloudflare Edge • WebRTC Video & P2P không giới hạn",
+                        text = "Nhắn tin, gọi video HD & gửi tệp P2P không giới hạn",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(22.dp))
-
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surface
-            ) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    OutlinedTextField(
-                        value = serverInput,
-                        onValueChange = {
-                            serverInput = it
-                            onUpdateServerUrl(it)
-                            serverStatus = null
-                        },
-                        label = { Text("Địa chỉ Cloudflare Worker") },
-                        placeholder = { Text("https://zager-server.ten-ban.workers.dev") },
-                        leadingIcon = {
-                            Icon(imageVector = Icons.Rounded.Cloud, contentDescription = null)
-                        },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = serverStatus ?: "Dán link *.workers.dev sau khi chạy wrangler deploy",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        OutlinedButton(
-                            onClick = {
-                                scope.launch {
-                                    serverStatus = "Đang kiểm tra..."
-                                    val res = onTestServer(serverInput)
-                                    serverStatus = res.getOrElse { "Lỗi: ${it.message}" }
-                                }
-                            },
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Kiểm tra", fontSize = 12.sp)
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(26.dp))
 
             Row(
                 modifier = Modifier
@@ -301,7 +241,7 @@ fun AuthScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(22.dp))
 
             Button(
                 enabled = !isLoading,
@@ -309,11 +249,10 @@ fun AuthScreen(
                     scope.launch {
                         isLoading = true
                         errorMessage = null
-                        onUpdateServerUrl(serverInput)
                         errorMessage = if (isRegisterMode) {
-                            onRegister(serverInput, username, displayName, password, bio, selectedAccent.colorHex)
+                            onRegister(username, displayName, password, bio, selectedAccent.colorHex)
                         } else {
-                            onLogin(serverInput, username, password)
+                            onLogin(username, password)
                         }
                         isLoading = false
                     }
@@ -335,7 +274,7 @@ fun AuthScreen(
                     )
                 } else {
                     Text(
-                        text = if (isRegisterMode) "Tạo tài khoản trên Cloudflare" else "Đăng nhập",
+                        text = if (isRegisterMode) "Tạo tài khoản Zager" else "Đăng nhập",
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 15.sp
                     )

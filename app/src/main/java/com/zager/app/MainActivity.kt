@@ -1,11 +1,16 @@
 package com.zager.app
 
+import android.Manifest
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.AlertDialog
@@ -14,6 +19,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -24,6 +30,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.zager.app.data.ChatMessage
 import com.zager.app.data.Friend
 import com.zager.app.data.IncomingCallOffer
@@ -45,6 +54,8 @@ import com.zager.app.util.FileUtils
 import com.zager.app.util.NotificationHelper
 import com.zager.app.util.P2PFileTransferHost
 import com.zager.app.util.P2PTransferSession
+import com.zager.app.util.ZagerBackgroundService
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -70,15 +81,28 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         NotificationHelper.ensureChannels(this)
+        handleIncomingIntent(intent)
 
-        val prefs = ZagerPreferences(applicationContext)
-        val api = ZagerApiClient()
         setContent {
-            ZagerOnlineApp(prefs = prefs, api = api)
+            ZagerOnlineApp(prefs = ZagerApp.prefs, api = ZagerApp.api)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        val fid = intent?.getStringExtra(NotificationHelper.EXTRA_OPEN_FRIEND_ID)
+        if (!fid.isNullOrBlank()) {
+            ZagerApp.pendingOpenFriendId.value = fid
         }
     }
 }
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @Composable
 private fun ZagerOnlineApp(
     prefs: ZagerPreferences,
@@ -86,9 +110,11 @@ private fun ZagerOnlineApp(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     val settings by prefs.settings.collectAsState()
     val wsConnected by api.wsConnected.collectAsState()
+    val pendingOpenFriend by ZagerApp.pendingOpenFriendId.collectAsState()
 
     var restoringSession by remember { mutableStateOf(true) }
     var authToken by remember { mutableStateOf<String?>(null) }
@@ -102,7 +128,7 @@ private fun ZagerOnlineApp(
     var route by remember { mutableStateOf<ZagerRoute>(ZagerRoute.Friends) }
     var incomingCall by remember { mutableStateOf<IncomingCallOffer?>(null) }
     var callConnected by remember { mutableStateOf(false) }
-    val remoteSignals = remember { MutableSharedFlow<String>(extraBufferCapacity = 32) }
+    val remoteSignals = remember { MutableSharedFlow<Pair<String, String>>(replay = 64, extraBufferCapacity = 64) }
 
     // P2P Unlimited File Transfer State
     var incomingP2POffer by remember { mutableStateOf<IncomingP2PFileOffer?>(null) }
@@ -110,10 +136,33 @@ private fun ZagerOnlineApp(
     var p2pAccepted by remember { mutableStateOf(false) }
     val p2pSignals = remember { MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 64) }
 
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> ZagerApp.isAppInForeground = true
+                Lifecycle.Event.ON_PAUSE -> ZagerApp.isAppInForeground = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            ZagerApp.isAppInForeground = false
+        }
+    }
+
+    LaunchedEffect(route) {
+        ZagerApp.activeChatFriendId = (route as? ZagerRoute.Chat)?.friendId
+    }
+
     fun refreshFriendsList() {
         val tok = authToken ?: return
         scope.launch {
-            api.getFriends(settings.serverUrl, tok).onSuccess { friends = it }
+            api.getFriends(ZagerPreferences.DEFAULT_SERVER_URL, tok).onSuccess { friends = it }
         }
     }
 
@@ -121,23 +170,44 @@ private fun ZagerOnlineApp(
         val tok = authToken ?: return
         route = ZagerRoute.Chat(friendId)
         scope.launch {
-            api.getMessages(settings.serverUrl, tok, friendId).onSuccess { chatMessages = it }
+            api.getMessages(ZagerPreferences.DEFAULT_SERVER_URL, tok, friendId).onSuccess { chatMessages = it }
+        }
+    }
+
+    fun onAuthenticated(tok: String, acc: UserAccount) {
+        prefs.saveAuthToken(tok)
+        prefs.saveUserIdentity(acc.id, acc.displayName)
+        authToken = tok
+        currentUser = acc
+        api.ensureWebSocketConnected(ZagerPreferences.DEFAULT_SERVER_URL, tok)
+        if (settings.notificationsEnabled) {
+            ZagerBackgroundService.start(context)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !NotificationHelper.hasNotificationPermission(context)) {
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 
     LaunchedEffect(Unit) {
         val savedToken = prefs.getAuthToken()
-        if (!savedToken.isNullOrBlank() && settings.serverUrl.isNotBlank()) {
-            api.getMe(settings.serverUrl, savedToken)
+        if (!savedToken.isNullOrBlank()) {
+            api.getMe(ZagerPreferences.DEFAULT_SERVER_URL, savedToken)
                 .onSuccess { user ->
-                    authToken = savedToken
-                    currentUser = user
-                    api.connectWebSocket(settings.serverUrl, savedToken)
-                    api.getFriends(settings.serverUrl, savedToken).onSuccess { friends = it }
+                    onAuthenticated(savedToken, user)
+                    api.getFriends(ZagerPreferences.DEFAULT_SERVER_URL, savedToken).onSuccess { friends = it }
                 }
                 .onFailure { prefs.clearAuthToken() }
         }
         restoringSession = false
+    }
+
+    // Open friend chat when tapped from a Notification or Android Chat Bubble
+    LaunchedEffect(pendingOpenFriend, friends, authToken) {
+        val targetId = pendingOpenFriend
+        if (!targetId.isNullOrBlank() && authToken != null && friends.any { it.id == targetId }) {
+            ZagerApp.pendingOpenFriendId.value = null
+            openChat(targetId)
+        }
     }
 
     LaunchedEffect(api) {
@@ -151,15 +221,6 @@ private fun ZagerOnlineApp(
 
                     if (activeChat != null && activeChat.friendId == peerId) {
                         if (chatMessages.none { it.id == msg.id }) chatMessages = chatMessages + msg
-                    } else if (msg.fromUserId != meId && settings.notificationsEnabled) {
-                        val preview = when (msg.type) {
-                            MessageType.TEXT -> msg.content
-                            MessageType.IMAGE -> "[Hình ảnh] ${msg.fileName ?: ""}"
-                            MessageType.VIDEO -> "[Video] ${msg.fileName ?: ""}"
-                            MessageType.FILE -> "[Tệp] ${msg.fileName ?: ""}"
-                            MessageType.CALL -> msg.content
-                        }
-                        NotificationHelper.showMessageNotification(context, event.senderName, preview)
                     }
                     refreshFriendsList()
                 }
@@ -178,10 +239,6 @@ private fun ZagerOnlineApp(
 
                 is RealtimeEvent.CallInvite -> {
                     incomingCall = event.offer
-                    if (settings.notificationsEnabled) {
-                        val kind = if (event.offer.isVideo) "Cuộc gọi video đến" else "Cuộc gọi thoại đến"
-                        NotificationHelper.showMessageNotification(context, event.offer.fromDisplayName, kind)
-                    }
                 }
 
                 is RealtimeEvent.CallAccept -> {
@@ -208,15 +265,16 @@ private fun ZagerOnlineApp(
                     if (incomingCall?.callId == event.callId) incomingCall = null
                 }
 
-                is RealtimeEvent.WebRtcSignal -> remoteSignals.tryEmit(event.signalJson)
+                is RealtimeEvent.WebRtcSignal -> remoteSignals.tryEmit(event.callId to event.signalJson)
 
                 is RealtimeEvent.P2PFileOffer -> {
                     incomingP2POffer = event.offer
                     if (settings.notificationsEnabled) {
                         NotificationHelper.showMessageNotification(
-                            context,
-                            event.offer.fromDisplayName,
-                            "Muốn gửi tệp P2P: ${event.offer.fileName}"
+                            context = context,
+                            title = event.offer.fromDisplayName,
+                            messagePreview = "Muốn gửi tệp P2P: ${event.offer.fileName}",
+                            friendId = event.offer.fromUserId
                         )
                     }
                 }
@@ -258,36 +316,34 @@ private fun ZagerOnlineApp(
         val token = authToken
         if (user == null || token == null) {
             AuthScreen(
-                serverUrl = settings.serverUrl,
                 selectedAccent = settings.accentPreset,
                 onSelectAccent = { prefs.setAccentPreset(it) },
-                onUpdateServerUrl = { prefs.setServerUrl(it) },
-                onTestServer = { url -> api.checkHealth(url) },
-                onRegister = { url, username, displayName, password, bio, avatarColor ->
-                    val res = api.register(url, username, displayName, password, bio, avatarColor)
+                onRegister = { username, displayName, password, bio, avatarColor ->
+                    val res = api.register(
+                        ZagerPreferences.DEFAULT_SERVER_URL,
+                        username,
+                        displayName,
+                        password,
+                        bio,
+                        avatarColor
+                    )
                     res.fold(
                         onSuccess = { (tok, acc) ->
-                            prefs.saveAuthToken(tok)
-                            authToken = tok
-                            currentUser = acc
-                            api.connectWebSocket(url, tok)
+                            onAuthenticated(tok, acc)
                             route = ZagerRoute.Friends
-                            api.getFriends(url, tok).onSuccess { friends = it }
+                            api.getFriends(ZagerPreferences.DEFAULT_SERVER_URL, tok).onSuccess { friends = it }
                             null
                         },
-                        onFailure = { it.message ?: "Không thể kết nối Cloudflare" }
+                        onFailure = { it.message ?: "Không thể kết nối máy chủ Zager" }
                     )
                 },
-                onLogin = { url, username, password ->
-                    val res = api.login(url, username, password)
+                onLogin = { username, password ->
+                    val res = api.login(ZagerPreferences.DEFAULT_SERVER_URL, username, password)
                     res.fold(
                         onSuccess = { (tok, acc) ->
-                            prefs.saveAuthToken(tok)
-                            authToken = tok
-                            currentUser = acc
-                            api.connectWebSocket(url, tok)
+                            onAuthenticated(tok, acc)
                             route = ZagerRoute.Friends
-                            api.getFriends(url, tok).onSuccess { friends = it }
+                            api.getFriends(ZagerPreferences.DEFAULT_SERVER_URL, tok).onSuccess { friends = it }
                             null
                         },
                         onFailure = { it.message ?: "Không thể đăng nhập" }
@@ -340,7 +396,7 @@ private fun ZagerOnlineApp(
                     scope.launch {
                         if (success && p2pSession.isSender) {
                             api.sendMessage(
-                                baseUrl = settings.serverUrl,
+                                baseUrl = ZagerPreferences.DEFAULT_SERVER_URL,
                                 token = token,
                                 toUserId = p2pSession.peerId,
                                 type = MessageType.FILE,
@@ -368,13 +424,13 @@ private fun ZagerOnlineApp(
                     wsConnected = wsConnected,
                     pendingReminderCount = reminders.count { !it.isDone },
                     onRefresh = {
-                        if (!wsConnected) api.connectWebSocket(settings.serverUrl, token)
+                        api.ensureWebSocketConnected(ZagerPreferences.DEFAULT_SERVER_URL, token)
                         refreshFriendsList()
                     },
                     onSelectFriend = { friend -> openChat(friend.id) },
-                    onSearchUsers = { q -> api.searchUsers(settings.serverUrl, token, q) },
+                    onSearchUsers = { q -> api.searchUsers(ZagerPreferences.DEFAULT_SERVER_URL, token, q) },
                     onAddFriendByUsername = { uname ->
-                        val res = api.addFriend(settings.serverUrl, token, uname)
+                        val res = api.addFriend(ZagerPreferences.DEFAULT_SERVER_URL, token, uname)
                         res.onSuccess { refreshFriendsList() }
                         res
                     },
@@ -394,12 +450,12 @@ private fun ZagerOnlineApp(
                         messages = chatMessages,
                         uploadProgress = uploadProgress,
                         transferStatusText = transferStatusText,
-                        resolveFileUrl = { fileId -> api.fileUrl(settings.serverUrl, fileId) },
+                        resolveFileUrl = { fileId -> api.fileUrl(ZagerPreferences.DEFAULT_SERVER_URL, fileId) },
                         onBack = { route = ZagerRoute.Friends },
                         onSendText = { text ->
                             scope.launch {
                                 api.sendMessage(
-                                    baseUrl = settings.serverUrl,
+                                    baseUrl = ZagerPreferences.DEFAULT_SERVER_URL,
                                     token = token,
                                     toUserId = friend.id,
                                     type = MessageType.TEXT,
@@ -415,10 +471,10 @@ private fun ZagerOnlineApp(
                         onSendMedia = { type, uri ->
                             scope.launch {
                                 uploadProgress = 0.01f
-                                transferStatusText = "Đang tải lên Cloudflare..."
+                                transferStatusText = "Đang tải lên..."
                                 val uploaded = api.uploadFileChunked(
                                     context = context,
-                                    baseUrl = settings.serverUrl,
+                                    baseUrl = ZagerPreferences.DEFAULT_SERVER_URL,
                                     token = token,
                                     uri = uri,
                                     onProgress = { p ->
@@ -430,7 +486,7 @@ private fun ZagerOnlineApp(
                                 transferStatusText = null
                                 uploaded.onSuccess { fileRes ->
                                     api.sendMessage(
-                                        baseUrl = settings.serverUrl,
+                                        baseUrl = ZagerPreferences.DEFAULT_SERVER_URL,
                                         token = token,
                                         toUserId = friend.id,
                                         type = type,
@@ -476,6 +532,7 @@ private fun ZagerOnlineApp(
                         },
                         onStartCall = { isVideo ->
                             val newCallId = UUID.randomUUID().toString()
+                            remoteSignals.resetReplayCache()
                             callConnected = false
                             api.sendWsPayload(
                                 JSONObject().apply {
@@ -528,7 +585,7 @@ private fun ZagerOnlineApp(
                         val summary = "$kind • ${String.format(Locale.US, "%02d:%02d", seconds / 60, seconds % 60)}"
                         scope.launch {
                             api.sendMessage(
-                                baseUrl = settings.serverUrl,
+                                baseUrl = ZagerPreferences.DEFAULT_SERVER_URL,
                                 token = token,
                                 toUserId = activeRoute.peerId,
                                 type = MessageType.CALL,
@@ -577,8 +634,13 @@ private fun ZagerOnlineApp(
                     onBack = { route = ZagerRoute.Friends },
                     onToggleDarkMode = { prefs.setDarkMode(it) },
                     onSelectAccent = { prefs.setAccentPreset(it) },
-                    onToggleNotifications = { prefs.setNotificationsEnabled(it) },
+                    onToggleNotifications = { enabled ->
+                        prefs.setNotificationsEnabled(enabled)
+                        if (enabled) ZagerBackgroundService.start(context)
+                        else ZagerBackgroundService.stop(context)
+                    },
                     onLogout = {
+                        ZagerBackgroundService.stop(context)
                         api.disconnectWebSocket()
                         prefs.clearAuthToken()
                         authToken = null
@@ -602,6 +664,7 @@ private fun ZagerOnlineApp(
                     Button(
                         onClick = {
                             incomingCall = null
+                            remoteSignals.resetReplayCache()
                             callConnected = true
                             api.sendWsPayload(
                                 JSONObject().apply {

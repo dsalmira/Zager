@@ -159,7 +159,7 @@ fun P2PFileTransferHost(
     )
 }
 
-private fun buildP2PHtml(): String = '''
+private fun buildP2PHtml(): String = """
 <!DOCTYPE html>
 <html>
 <body>
@@ -253,4 +253,4 @@ private fun buildP2PHtml(): String = '''
 </script>
 </body>
 </html>
-'''.trimIndent()
+""".trimIndent()
